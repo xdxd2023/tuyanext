@@ -22,9 +22,9 @@ float _mapResolution = 0.05;
 #define TAG "UTL"
 
 // x -> -y; y -> x
-Point TuyaXYToMars(int x, int y)
+Point TuyaXYToMars(int x, int y, float ratio)
 {
-    return Point{x * _mapResolution / 10, y * _mapResolution / 10, 0};
+    return Point{x * _mapResolution / ratio, y * _mapResolution / ratio, 0};
 }
 
 int MarsXToTuya(Point p)
@@ -45,7 +45,20 @@ bool TuyaLoadKey(const char *path, std::string &id, std::string &uuid, std::stri
         id = data["product_id"].get<std::string>();
         uuid = data["device_uuid"].get<std::string>();
         authKey = data["product_authkey"].get<std::string>();
-        robot_type = data.value("robot_type", robot_type);
+        
+        if (access("./test.ai", F_OK) == 0)
+        {
+            robot_type = "Pet";
+        }
+        else if (access("./type.airbot", F_OK) == 0)
+        {
+            robot_type = "AirBot";
+        }
+        else
+        {
+            robot_type = "Sweeper";
+        }
+
         LOGD(TAG, "Got the tuya.key id={}, uuid={}, robot_type={}", id, uuid, robot_type);
         return true;
     }
@@ -312,13 +325,13 @@ uint8_t Combine4Pixel(const int8_t *pix, int len)
     static int type = 0;
     if(type == 0)
     {
-        if(robot_type == "Sweeper")
+        if(robot_type == "Pet")
         {
-            type = 1;
+            type = 2;
         }
         else
         {
-            type = 2;
+            type = 1;
         }
     }
     if(type == 1)
@@ -900,6 +913,10 @@ bool ToTuyaRestrictedArea(AppRestrictedArea &appRestrictedArea, uint8_t cmd, std
 
 
 // 计算文件的 MD5 哈希值
+#ifndef MD5_DECRYPT_LEN
+#define MD5_DECRYPT_LEN 16
+#endif
+
 std::string md5sum(const std::string& file_path) 
 {
     unsigned char c[MD5_DECRYPT_LEN];

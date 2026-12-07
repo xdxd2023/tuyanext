@@ -41,6 +41,8 @@ public:
 
     virtual void HandleDPCmd(TY_OBJ_DP_S *dp) = 0;
     virtual void HandleRawDPCmd(int dpId, uint8_t *data, int len) = 0;
+    virtual int TuyaAdvanceFuctionSet(int cmd, void* param);
+    virtual int TuyaAdvanceFuctionQuery(int cmd, void* param);
 
     virtual const std::map<int, TuyaType> *DpTypes() const
     {

@@ -35,8 +35,13 @@ namespace
 {
     mars_message::AppSpotClean g_airbotCruiseSpot = {};
     bool g_hasAirbotCruiseSpot = false;
-    tuya_message::RobotState g_airbotRobotState = {};
+    tuya_message::AirBotStatus g_airbotRobotState = {};
     std::string g_airbotLastCruiseMode = "idle";
+
+    // 已上报的 DP 值缓存（dpId -> value），仅用于过滤重复上报。
+    // 初始为空代表"从未上报过"，因此第一次遇到任何值时都会上报。
+    // 注意：上报的数据源是 g_airbotRobotState，本表不参与取值。
+    std::map<int, int> g_airbotReportedStatus;
 
     struct AirBotDpHandlerEntry
     {
@@ -103,11 +108,16 @@ namespace
 
     void AirBotReportObjectDp(const TY_OBJ_DP_S &dp)
     {
+        
         TY_OBJ_DP_S temp = dp;
         OPERATE_RET ret = dev_report_dp_json_async(NULL, &temp, 1);
         if (ret != OPRT_OK)
         {
             LOGD(TAG, "report object dp failed, dpId:{}, ret:{}", dp.dpid, ret);
+        }
+        else
+        {
+            LOGD(TAG, "report object dp succeeded, dpId:{}", dp.dpid);
         }
     }
 
@@ -147,7 +157,7 @@ namespace
     {
         tuya_message::Request req = {a, b, c};
         tuya_message::Result res = {};
-        bool ok = TuyaComm::Get()->Send(channel, &req, &res);
+        bool ok = TuyaComm::Get()->Send(channel, &req, &res, 300);
         if (!ok)
         {
             LOGD(TAG, "send failed, channel:{}, req:[{},{},{}]", channel, a, b, c);
@@ -162,6 +172,7 @@ namespace
         {
             return;
         }
+        LOGD(TAG, "handle bool dp, channel:{}, dpId:{}, value:{}", channel, dp->dpid, dp->value.dp_bool);
         AirBotSendRequest(channel, dp->value.dp_bool, 0, 0);
     }
 
@@ -171,6 +182,7 @@ namespace
         {
             return;
         }
+        LOGD(TAG, "handle value dp, channel:{}, dpId:{}, value:{}", channel, dp->dpid, dp->value.dp_value);
         AirBotSendRequest(channel, dp->value.dp_value, 0, 0);
     }
 
@@ -180,6 +192,7 @@ namespace
         {
             return;
         }
+        LOGD(TAG, "handle enum dp, channel:{}, dpId:{}, value:{}", channel, dp->dpid, dp->value.dp_enum);
         AirBotSendRequest(channel, dp->value.dp_enum, 0, 0);
     }
 
@@ -191,16 +204,7 @@ namespace
         {
             return;
         }
-        tuya_message::Request req = {};
-        tuya_message::Result res = {};
-        if (dp->value.dp_bool)
-        {
-            TuyaComm::Get()->Send("ty_start", &req, &res);
-        }
-        else
-        {
-            TuyaComm::Get()->Send("ty_stop", &req, &res);
-        }
+        AirBotHandleBoolDp("airbot_switch_go", dp);
     }
 
     // 42 暂停/继续：true 暂停 / false 继续
@@ -210,16 +214,7 @@ namespace
         {
             return;
         }
-        tuya_message::Request req = {};
-        tuya_message::Result res = {};
-        if (dp->value.dp_bool)
-        {
-            TuyaComm::Get()->Send("ty_pause", &req, &res);
-        }
-        else
-        {
-            TuyaComm::Get()->Send("ty_start", &req, &res);
-        }
+        AirBotHandleBoolDp("airbot_pause_resume", dp);
     }
 
     // 43 一键回充：true 回充启动 / false 回充停止
@@ -229,16 +224,7 @@ namespace
         {
             return;
         }
-        tuya_message::Request req = {dp->value.dp_bool};
-        tuya_message::Result res = {};
-        if (dp->value.dp_bool)
-        {
-            TuyaComm::Get()->Send("ty_charge", &req, &res);
-        }
-        else
-        {
-            TuyaComm::Get()->Send("ty_pause", &req, &res);
-        }
+        AirBotHandleBoolDp("airbot_switch_charge", dp);
     }
 
     // 3 模式：current_location / smart / select_room / pose / quick_mapping
@@ -318,18 +304,21 @@ namespace
 
     bool AirBotReportBoolState(int dpId, bool value)
     {
+        g_airbotReportedStatus[dpId] = value ? 1 : 0;
         AirBotReportObjectDp(DPReportBool(dpId, value));
         return true;
     }
 
     bool AirBotReportEnumState(int dpId, int value)
     {
+        g_airbotReportedStatus[dpId] = value;
         AirBotReportObjectDp(DPReportEnum(dpId, value));
         return true;
     }
 
     bool AirBotReportValueState(int dpId, int value)
     {
+        g_airbotReportedStatus[dpId] = value;
         AirBotReportObjectDp(DPReportValue(dpId, value));
         return true;
     }
@@ -515,7 +504,7 @@ void RobotAirBot::Init()
     initialized = true;
     TuyaComm::Get()->Subscribe("ty_Map", &RobotAirBot::OnMap, this);
     TuyaComm::Get()->Subscribe("ty_Path", &RobotAirBot::OnPath, this);
-    TuyaComm::Get()->Subscribe("ty_robot_state", &RobotAirBot::OnCruiseStatus, this);
+    TuyaComm::Get()->Subscribe("ty_airbot_state", &RobotAirBot::OnAirBotStatus, this);
     TuyaComm::Get()->Subscribe("ty_SaveMap", &RobotAirBot::OnSaveMap, this);
     TuyaComm::Get()->Subscribe("ty_UpdateMap", &RobotAirBot::OnUpdateMap, this);
     TuyaComm::Get()->Subscribe("Mevt", &RobotAirBot::OnEvent, this);
@@ -531,7 +520,7 @@ void RobotAirBot::OnMap(const lcm::ReceiveBuffer *rbuf, const std::string &chann
         return;
     }
     TuyaMap tuyaMap = ToTuyaMap(*msg);
-    SaveTuyaMap(tuyaMap, "/tmp/airbot_map.bin");
+    SaveTuyaMap(tuyaMap, "/tmp/map.bin");
 }
 
 void RobotAirBot::OnPath(const lcm::ReceiveBuffer *rbuf, const std::string &channel, const AppPath *msg)
@@ -542,7 +531,7 @@ void RobotAirBot::OnPath(const lcm::ReceiveBuffer *rbuf, const std::string &chan
     }
     path = *msg;
     TuyaPath tuyaPath = ToTuyaPath(*msg, msg->id, 0);
-    SaveTuyaPath(tuyaPath, "/tmp/airbot_path.bin");
+    SaveTuyaPath(tuyaPath, "/tmp/cleanPath.bin");
 }
 
 void RobotAirBot::OnCmd(const lcm::ReceiveBuffer *rbuf, const std::string &channel, const Debug *msg)
@@ -580,50 +569,142 @@ void RobotAirBot::OnTest(const lcm::ReceiveBuffer *rbuf, const std::string &chan
 {
 }
 
-void RobotAirBot::OnCruiseStatus(const lcm::ReceiveBuffer *rbuf, const std::string &channel, const tuya_message::RobotState *msg)
+int AirbotStatus(int status)
+{
+
+}
+
+namespace
+{
+    // 把 AirBotStatus 的字段展开成 (dpId, value) 列表，DP 编号定义见 kAirBotDpTypes
+    void AirBotCollectStatusDps(const tuya_message::AirBotStatus &s, std::vector<std::pair<int, int> > &dps)
+    {
+        dps.clear();
+        dps.push_back(std::make_pair(2, (int)s.pm2_5));             // pm25
+        dps.push_back(std::make_pair(3, (int)s.mode));              // mode
+        dps.push_back(std::make_pair(5, (int)s.filer_life));        // filter_life
+        dps.push_back(std::make_pair(6, (int)s.anion));             // anion
+        dps.push_back(std::make_pair(7, (int)s.child_lock));        // child_lock
+        dps.push_back(std::make_pair(8, (int)s.is_light_on));       // light
+        dps.push_back(std::make_pair(9, (int)s.is_uv_on));          // uv
+        dps.push_back(std::make_pair(10, (int)s.is_wet_on));        // wet
+        dps.push_back(std::make_pair(11, (int)s.filer_reset));      // filter_reset
+        dps.push_back(std::make_pair(12, (int)s.temperature));      // temp_current
+        dps.push_back(std::make_pair(13, (int)s.humidity));         // humidity
+        dps.push_back(std::make_pair(14, (int)s.tvoc));             // tvoc
+        dps.push_back(std::make_pair(15, (int)s.eco2));             // eco2
+        dps.push_back(std::make_pair(16, (int)s.filter_days));      // filter_days
+        dps.push_back(std::make_pair(17, (int)s.runtime_total));    // runtime_total
+        dps.push_back(std::make_pair(18, (int)s.countdown_set));    // countdown_set
+        dps.push_back(std::make_pair(19, (int)s.countdown_left));   // countdown_left
+        dps.push_back(std::make_pair(20, (int)s.pm_total));         // pm_total
+        dps.push_back(std::make_pair(21, (int)s.air_quality));      // air_quality
+        dps.push_back(std::make_pair(22, (int)s.fault));            // fault
+        dps.push_back(std::make_pair(23, (int)s.temp_unit_convert));// temp_unit_convert
+        dps.push_back(std::make_pair(24, (int)s.temp_set));         // temp_set
+        dps.push_back(std::make_pair(25, (int)s.temp_set_f));       // temp_set_f
+        dps.push_back(std::make_pair(26, (int)s.temp_current_f));   // temp_current_f
+        dps.push_back(std::make_pair(27, (int)s.ch2o_value));       // ch2o_value
+        dps.push_back(std::make_pair(28, (int)s.mute));             // mute
+        dps.push_back(std::make_pair(29, (int)s.filter_type));      // filter_type
+        dps.push_back(std::make_pair(30, (int)s.pm10));             // pm10
+        dps.push_back(std::make_pair(33, (int)s.aal));              // aal
+        dps.push_back(std::make_pair(34, (int)s.is_heat_on));       // heat
+        dps.push_back(std::make_pair(41, (int)s.switch_go));        // switch_go
+        dps.push_back(std::make_pair(42, (int)s.pause));            // pause_resume
+        dps.push_back(std::make_pair(43, (int)s.switch_charge));    // switch_charge
+        dps.push_back(std::make_pair(44, (int)s.status));           // status
+        dps.push_back(std::make_pair(45, (int)s.battery));          // battery_percentage
+        dps.push_back(std::make_pair(46, (int)s.is_private));       // basic_private
+        dps.push_back(std::make_pair(47, (int)s.movement_direction));// movement_direction
+        dps.push_back(std::make_pair(48, (int)s.movement_stops));   // movement_stops
+        dps.push_back(std::make_pair(49, (int)s.speed_set));        // speed_set
+        dps.push_back(std::make_pair(50, (int)s.basic_nightvesion));// basic_nightvision
+        dps.push_back(std::make_pair(51, (int)s.basic_osd));        // basic_osd
+        dps.push_back(std::make_pair(52, (int)s.screen_switch));    // screen_switch
+        dps.push_back(std::make_pair(53, (int)s.voluem_set));       // volume_set
+        dps.push_back(std::make_pair(54, (int)s.precent_setting));  // precent_setting
+        dps.push_back(std::make_pair(55, (int)s.brightness_control));// brightness_control
+        dps.push_back(std::make_pair(56, (int)s.wind_speed_mode));  // wind_speed_mode
+    }
+
+    // 依据 kAirBotDpTypes 中的 DP 类型上报状态，force=true 时强制上报
+    void AirBotReportStatusDp(int dpId, int value, bool force = false)
+    {
+        
+        std::map<int, TuyaType>::const_iterator it = kAirBotDpTypes.find(dpId);
+        if (it == kAirBotDpTypes.end())
+        {
+            LOGD(TAG, "report status skip, dpId:{} not defined", dpId);
+            return;
+        }
+
+        if (it->second == TuyaTypeRaw)
+        {
+            LOGD(TAG, "report status skip, dpId:{} is raw dp", dpId);
+            return;
+        }
+        
+
+        std::map<int, int>::iterator reported = g_airbotReportedStatus.find(dpId);
+        if (!force && reported != g_airbotReportedStatus.end() && reported->second == value)
+        {
+            
+            return;
+        }
+        g_airbotReportedStatus[dpId] = value;
+
+        TY_OBJ_DP_S dp = DPReport(&kAirBotDpTypes, dpId, value);
+        AirBotReportObjectDp(dp);
+    }
+
+    void AirBotReportStatus(bool force)
+    {
+        // 上报数据源是本帧的状态值，而不是 g_airbotReportedStatus 缓存：
+        // 缓存只用来判断某个 DP 的值是否变化，初始为空即"从未上报"，会被全部上报。
+        std::vector<std::pair<int, int> > dps;
+        AirBotCollectStatusDps(g_airbotRobotState, dps);
+        for (size_t i = 0; i < dps.size(); ++i)
+        {
+            AirBotReportStatusDp(dps[i].first, dps[i].second, force);
+        }
+    }
+} // namespace
+
+void RobotAirBot::OnAirBotStatus(const lcm::ReceiveBuffer *rbuf, const std::string &channel, const tuya_message::AirBotStatus *msg)
 {
     if (msg == NULL)
     {
         return;
     }
 
-    std::vector<TY_OBJ_DP_S> dps;
-    tuya_message::RobotState status = *msg;
-    json j = status;
+    g_airbotRobotState = *msg;
+
+    json j = g_airbotRobotState;
     LOGD(TAG, "AirBotStatus: {}", j.dump(2));
 
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 41, status.switch_go));      // 开关
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 42, status.pause));          // 暂停/继续
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 43, status.switch_charge));  // 一键回充
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 3, status.mode));            // 模式
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 44, status.status));         // 设备状态
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 45, status.battery));        // 电池电量
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 22, status.fault));          // 故障告警
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 53, status.volume_set));     // 音量设置
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 7, status.child_lock));      // 童锁
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 28, 0));                     // 静音
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 46, 0));                     // 隐私模式
-    dps.emplace_back(DPReport(&kAirBotDpTypes, 51, 0));                     // 时间水印
-
-    for (size_t i = 0; i < dps.size(); ++i)
-    {
-        dev_report_dp_json_async(NULL, &dps[i], 1);
-    }
+    // 增量上报：仅上报发生变化的 DP
+    AirBotReportStatus(false);
 }
 
 void RobotAirBot::ReportStatus()
 {
-    // tuya_message::Request req = {0};
-    // tuya_message::RobotState state = {0};
-    // LOGD(TAG, "获取设备状态");
-    // if (TuyaComm::Get()->Send("ty_state", &req, &state, 1000))
-    // {
-    //     OnCruiseStatus(nullptr, "ty_robot_state", &state);
-    // }
-    // else
-    // {
-    //     LOGE(TAG, "无法获取到设备状态");
-    // }
+    tuya_message::Request req = {0};
+    tuya_message::AirBotStatus state = {};
+    LOGD(TAG, "获取设备状态");
+    if (TuyaComm::Get()->Send("airbot_state", &req, &state, 1000))
+    {
+        g_airbotRobotState = state;
+        json j = g_airbotRobotState;
+        LOGD(TAG, "AirBotStatus: {}", j.dump(2));
+        // 主动查询时全量上报一次，保证云端状态一致
+        // （不再调用 OnAirBotStatus，避免增量上报后立刻重复上报一遍）
+        AirBotReportStatus(true);
+    }
+    else
+    {
+        LOGE(TAG, "无法获取到设备状态");
+    }
 }
 
 void RobotAirBot::ReportDeviceInfo()
@@ -738,14 +819,24 @@ void RobotAirBot::OnAirMsg(const lcm::ReceiveBuffer *rbuf, const std::string &ch
     mars_message::AirMsg lastestMsg;
     if(!(lastestMsg == *msg))
     {
-        nlohmann::json j = *msg;
-        LOGD(TAG, "AirMsg: {}",  j.dump(2));
         lastestMsg = *msg;
     }
     else
     {
         return;
     }
+    // 最短 30s 上传一次
+    static std::chrono::steady_clock::time_point lastUploadTime = std::chrono::steady_clock::now() - std::chrono::seconds(30);
+    auto now = std::chrono::steady_clock::now();
+    if (std::chrono::duration_cast<std::chrono::seconds>(now - lastUploadTime).count() < 30)
+    {
+        return;
+    }
+    
+    nlohmann::json j = *msg;
+    LOGD(TAG, "AirMsg: {}",  j.dump(2));
+
+    lastUploadTime = now;
     if(msg->batQua != -1)
     {
         AirBotReportValueState(45, msg->batQua);

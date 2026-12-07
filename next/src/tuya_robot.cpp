@@ -53,6 +53,7 @@ void TuyaHandleDPQuery(int dpId)
 }
 namespace {
 
+
 RobotDevice *ResolveRobot()
 {
     if(robot_type == "Sweeper")
@@ -63,10 +64,11 @@ RobotDevice *ResolveRobot()
     {
         return RobotAirBot::Get();
     }
-    else
+    else if(robot_type == "Pet")
     {
         return RobotPet::Get();
     }
+    return RobotSweeper::Get();
 }
 
 } // namespace
@@ -74,6 +76,16 @@ RobotDevice *ResolveRobot()
 RobotDevice *GetRobot()
 {
     return ResolveRobot();
+}
+
+int RobotDevice::TuyaAdvanceFuctionSet(int cmd, void* param)
+{
+   return 1;
+}
+
+int RobotDevice::TuyaAdvanceFuctionQuery(int cmd, void* param)
+{
+    return 1;
 }
 
 

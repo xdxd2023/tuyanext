@@ -565,7 +565,7 @@ TUYA_WEAK_ATTRIBUTE OPERATE_RET tkl_wifi_stop_ap(VOID_T)
     /* Stop the provisioning AP started by tkl_wifi_start_ap. This also
      * restores the STA configuration so the subsequent station connect can
      * use the wireless interface again. */
-    iret = system("./hostap.sh stop");
+    iret = system("./hostapstop.sh");
     sleep(2);
     if (iret != 0) {
         TKL_LOGE(" WIFI stop ap failed, iret = %d\n", iret);

@@ -9,7 +9,7 @@
  * @note   对外接口 TuyaAdvanceFuctionSet / TuyaAdvanceFuctionQuery 由
  *         tuya_apps/rvc/<platform>/dp_handler.cpp 调用。
  */
-
+#define ENABLE_RVC_FUNC
 #ifdef ENABLE_RVC_FUNC
 
 #include <stdint.h>
@@ -229,7 +229,7 @@ const char *ToCisternName(int cistern)
     }
 }
 
-const char *ComplexCmdName(COMPLEX_CMD_E cmd)
+const char *ComplexCmdName(int cmd)
 {
     switch (cmd)
     {
@@ -302,7 +302,8 @@ const char *ComplexCmdName(COMPLEX_CMD_E cmd)
     }
 }
 
-void LogAdvanceResult(const char *kind, COMPLEX_CMD_E cmd, bool success, const char *detail = nullptr)
+
+void LogAdvanceResult(const char *kind, int cmd, bool success, const char *detail = nullptr)
 {
     if (success)
     {
@@ -314,11 +315,19 @@ void LogAdvanceResult(const char *kind, COMPLEX_CMD_E cmd, bool success, const c
     }
 }
 
+
 } // namespace
 
 int TuyaAdvanceFuctionSet(COMPLEX_CMD_E cmd, void* param)
 {
     LOGD(TAG, "Advance function set: {}", (int)cmd);
+
+    int r = GetRobot()->TuyaAdvanceFuctionSet(cmd, param);
+    if(r <= 0)
+    {
+        return r;
+    }
+
     int ret = OPRT_OK;
 
     switch (cmd)
@@ -444,8 +453,8 @@ int TuyaAdvanceFuctionSet(COMPLEX_CMD_E cmd, void* param)
             AppSpotClean clean;
             clean.version = 0;
             clean.cleanRepeat = src->param[0].clean_cnt;
-            clean.spot = TuyaXYToMars(src->points[0].x, src->points[0].y);
-
+            clean.spot = TuyaXYToMars(src->points[0].x, src->points[0].y, 1);
+            LOGD(TAG, "Spot clean at x: {}, y: {}", src->points[0].x, src->points[0].y);
             tuya_message::Result res = {};
             if (TuyaComm::Get()->Send("ty_point_point", &clean, &res, 1000))
             {
@@ -836,6 +845,12 @@ int TuyaAdvanceFuctionQuery(COMPLEX_CMD_E cmd, void* param)
 {
     LOGD(TAG, "Advance function query: {}", (int)cmd);
     (void)param;
+
+    int r = GetRobot()->TuyaAdvanceFuctionQuery(cmd, param);
+    if(r <= 0)
+    {
+        return r;
+    }
 
     int ret = OPRT_OK;
     tuya_message::Request req = {};

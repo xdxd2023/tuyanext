@@ -17,7 +17,7 @@ typedef struct {
   char *buff = NULL;
 }FILE_INFO;
 
-Point TuyaXYToMars(int x, int y);
+Point TuyaXYToMars(int x, int y, float ratio = 10);
 int MarsXToTuya(Point p);
 int MarsYToTuya(Point p);
 bool TuyaLoadKey(const char *path, std::string &id, std::string &uuid, std::string &authKey, std::string & robot_type);
